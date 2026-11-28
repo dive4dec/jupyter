@@ -36,6 +36,45 @@ RUN touch /var/mail/ubuntu && chown ubuntu /var/mail/ubuntu && \
     useradd -l -m -s /bin/bash -N -u "${NB_UID}" "${NB_USER}"
 
 USER root
+# ============================================================================
+# hermes dashboard frontend build (isolated node:26 stage)
+#
+# v0.23.5 migrated the dashboard `web/` from npm to pnpm workspaces with hard
+# engines: Node >= 26 and pnpm 12.15.0 (npm is refused by a preinstall guard
+# in the repo). The base image ships Node 24 (used by JupyterLab/code-server/
+# code-server extensions/dsh/agent-browser), so the dashboard is built here in
+# an isolated node:26 stage and ONLY the resulting static hermes_cli/web_dist
+# is copied into the base image. This keeps the image's runtime Node at 24.
+#
+# Node 26 ships no corepack, so pnpm (the pm/lock.json pin, 12.15.0) is
+# installed via `npm i -g`. generate_icons.py (a hermes core-dep script) needs
+# Python + Pillow + resvg-py, so this stage apt/pip installs those too. The
+# recipe mirrors upstream hermes-agent's own `frontend_build` Dockerfile stage.
+#
+# Re-verify this whole stage after any hermes-agent version bump: the pinned
+# pnpm, the node-deps/web.mjs CLI contract, and the Node major can all drift.
+# Verified against v0.23.5 (2026-11-28): pnpm 12.15.0 on node v26.13.1,
+# node-deps ~4s, web.mjs emits 49 files incl. index.html.
+# ============================================================================
+FROM node:26 AS hermes_frontend
+WORKDIR /src
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends python3 python3-pip && \
+    python3 -m pip install --quiet --break-system-packages \
+        'Pillow==13.0.0' 'resvg-py==0.5.0' && \
+    rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch v0.23.5 https://github.com/NousResearch/hermes-agent.git /src/hermes-agent && \
+    cd /src/hermes-agent && \
+    npm install -g pnpm@12.15.0 && \
+    # 1) prepared icons (web.mjs hard-requires --icons; written in-place to web/public/)
+    python3 scripts/generate_icons.py --source /src/hermes-agent --out /src/hermes-agent && \
+    test -f /src/hermes-agent/web/public/favicon.ico && \
+    # 2) web workspace node deps (web's only workspace dep is @hermes/shared)
+    node scripts/build/node-deps.mjs --source /src/hermes-agent --workspace web && \
+    # 3) build the dashboard -> canonical hermes_cli/web_dist (a supported in-source dev-dest)
+    node scripts/build/web.mjs --source /src/hermes-agent --out /src/hermes-agent/hermes_cli/web_dist --icons /src/hermes-agent && \
+    test -f /src/hermes-agent/hermes_cli/web_dist/index.html
+
 FROM foundation AS base
 
 # ============================================================
@@ -577,10 +616,10 @@ USER root
 # where both JupyterLab and code-server can find it.
 
 # Clone hermes-agent, build dashboard web_dist, and pip install into conda
-RUN git clone --depth 1 --branch v0.22.2 https://github.com/NousResearch/hermes-agent.git /tmp/hermes-agent && \
+RUN git clone --depth 1 --branch v0.23.5 https://github.com/NousResearch/hermes-agent.git /tmp/hermes-agent && \
     # hermes requires setuptools>=77 for SPDX license expression
     uv pip install --system --no-cache 'setuptools>=77' && \
-    # Fix the ACP cancel (stop button) None-crash. NOTE: as of v0.22.2 the
+    # Fix the ACP cancel (stop button) None-crash. NOTE: as of v0.23.5 the
     # upstream server.py already uses `result.get("final_response") or ""` at
     # the turn-finished site, so this sed is a no-op here — it is kept as a
     # guard: if a future hermes reverts to the buggy `.get(..., "")` form the
@@ -588,17 +627,22 @@ RUN git clone --depth 1 --branch v0.22.2 https://github.com/NousResearch/hermes-
     # never corrupt the fixed form). Re-verify after any hermes bump.
     sed -i 's/final_response = result.get("final_response", "")/final_response = result.get("final_response") or ""/' \
         /tmp/hermes-agent/acp_adapter/server.py && \
-    # Build the dashboard web UI (required for jupyter-hermes-proxy)
-    cd /tmp/hermes-agent/web && \
-    npm install && \
-    npm run build && \
-    cd / && \
+    # Extract hermes's [tool.uv] override-dependencies into a file, then pass
+    # them to the install via UV_OVERRIDE. `uv pip install <dir>` runs in
+    # pip-mode and only reads [tool.uv] overrides from the CWD's pyproject.toml;
+    # upstream builds from the repo root (or its lockfile) so its overrides
+    # apply, but we install from a different CWD, so they'd be silently dropped
+    # and the install would fail on browser-harness 0.1.13 (pins pillow==12.3.0)
+    # vs hermes's own pillow==13.0.0. Passing them explicitly reproduces
+    # upstream's resolution regardless of CWD, and re-deriving them from the
+    # clone means they stay correct on any future hermes bump (empty list is a
+    # no-op, so this is safe even if a future version drops [tool.uv]).
+    python3 -c "import tomllib,pathlib as p; o=tomllib.load(open('/tmp/hermes-agent/pyproject.toml','rb')).get('tool',{}).get('uv',{}).get('override-dependencies',[]); p.Path('/tmp/hermes-overrides.txt').write_text('\n'.join(o)+('\n' if o else ''))" && \
+    export UV_OVERRIDE=/tmp/hermes-overrides.txt && \
     # Install hermes-agent into the conda environment
     # hermes setup.py blocks bdist_wheel outside Nix; set HERMES_NIX_BUILD=1 to allow wheel build in Docker
     HERMES_NIX_BUILD=1 uv pip install --system --no-cache '/tmp/hermes-agent[acp]' && \
-    # pip install doesn't include web_dist (not in package-data), so copy it manually.
-    # Required by jupyter-hermes-proxy which runs `hermes dashboard --skip-build`.
-    cp -r /tmp/hermes-agent/hermes_cli/web_dist /opt/conda/lib/python3.14/site-packages/hermes_cli/web_dist && \
+    unset UV_OVERRIDE && \
     # Install Matrix adapter dependencies (mautrix[encryption], etc.)
     # libolm-dev provides system olm library; CMAKE_POLICY_VERSION_MINIMUM
     # needed because python-olm's CMakeLists requires CMake < 3.5 (removed in 26.04)
@@ -613,11 +657,23 @@ RUN git clone --depth 1 --branch v0.22.2 https://github.com/NousResearch/hermes-
         && \
     fix-permissions "${CONDA_DIR}"
 
-# Python 3.14 daemon_pool fix: as of v0.22.2 (0.22.x) upstream ALREADY ships
-# both fixes our local override provided (the sys._create_worker_context() guard
-# in _adjust_thread_count AND the contextvar-propagating submit()). The old
-# hermes_daemon_pool_314.py was a 0.21.3 snapshot and is now STALE — keeping it
-# would regress 0.22.2's newer daemon_pool. So we no longer override the module.
+# Dashboard web_dist (built in the isolated hermes_frontend node:26 stage above,
+# because v0.23.5's web/ needs Node>=26+pnpm and the base image ships Node 24).
+# pip install doesn't include web_dist (not in package-data), so copy it in here.
+# Required by jupyter-hermes-proxy which runs `hermes dashboard --skip-build`.
+COPY --from=hermes_frontend /src/hermes-agent/hermes_cli/web_dist /opt/conda/lib/python3.14/site-packages/hermes_cli/web_dist
+# Own web_dist like the rest of site-packages (the COPY lands after the
+# fix-permissions above, so it would otherwise be root-owned). The dashboard
+# serves it read-only via --skip-build, but match the surrounding ownership.
+RUN chown -R "${NB_UID}:${NB_GID}" /opt/conda/lib/python3.14/site-packages/hermes_cli/web_dist
+
+# Python 3.14 daemon_pool fix: as of v0.22.2 (and unchanged in v0.23.5 —
+# tools/daemon_pool.py is byte-identical between the two) upstream ALREADY
+# ships both fixes our local override provided (the sys._create_worker_context()
+# guard in _adjust_thread_count AND the contextvar-propagating submit()). The
+# old hermes_daemon_pool_314.py was a 0.21.3 snapshot and is now STALE — keeping
+# it would regress upstream's newer daemon_pool. So we no longer override the
+# module.
 # The gate below is kept as a build-time regression net: it exercises the
 # installed (upstream) tools/daemon_pool on Python 3.14 — submit + results,
 # daemon worker flag, _threads_queues absence, initializer path, and a
@@ -649,6 +705,12 @@ RUN PYTHONDONTWRITEBYTECODE=1 python3 /tmp/hermes-daemon-pool-gate.py "${CONDA_D
 #
 # Re-verify this whole step after any hermes-agent version bump: the patch
 # script is assertion-guarded and fails the build if any anchor drifted.
+# Re-verified against v0.23.5 (2026-11): session.py 2 hunks + server.py 8 hunks
+# apply cleanly, AST-valid, and all hooked symbols (stream_delta_cb,
+# _TurnCallbacks, request_hard_interrupt, cancel_event, is_running, ...) are
+# present with identical counts. v0.23.5's server.py refactors (ModelInfo ->
+# model_catalog, modes -> modes.py, content-refused handling) are additive and
+# do not touch the turn lifecycle the watchdog hooks.
 COPY patch_acp_adapter.py /tmp/hermes-acp-watchdog-patch.py
 COPY hermes_acp_watchdog_gate.py /tmp/hermes-acp-watchdog-gate.py
 RUN SP="${CONDA_DIR}/lib/python3.14/site-packages" && \

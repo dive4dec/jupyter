@@ -1,5 +1,64 @@
 # devenb Changelog
 
+## 0.2.89 (2026-11-28)
+
+### Changed
+- **hermes-agent v0.22.2 → v0.23.5.** Upstream refactored `acp_adapter`
+  (`ModelInfo` → `acp_adapter/model_catalog.py`, edit-approval modes extracted
+  to `acp_adapter/modes.py`, new `content_refused` display handling in
+  `server.py`). The three Dockerfile patches were re-validated against the
+  v0.23.5 source (each is assertion/gate-guarded and fails the build if an
+  anchor drifts on a future bump):
+  - `tools/daemon_pool.py` is **byte-identical** v0.22.2→v0.23.5 — the 3.14
+    fix is unchanged upstream; the build-time gate stays a regression net
+    (still exercises the installed upstream module, no local override).
+  - ACP cancel sed remains a **no-op guard** as designed — the fixed form
+    `result.get("final_response") or ""` is at `server.py:1041`, the buggy
+    `.get(..., "")` form is absent.
+  - Turn-stall watchdog **re-verified clean**: `session.py` 2 hunks +
+    `server.py` 8 hunks apply exactly once each, result is AST-valid, and all
+    hooked symbols (`stream_delta_cb`, `_TurnCallbacks`,
+    `request_hard_interrupt`, `cancel_event`, `is_running`, `runtime_lock`,
+    `_claim_turn_or_queue`, `_finish_turn`) are present with identical counts
+    across the bump. v0.23.5's refactors are additive and do not touch the
+    turn lifecycle the watchdog hooks. Upstream still ships **no**
+    stall/timeout mechanism, so the patch is still required.
+- **No changes** to `jupyter-ai-hermes` (v0.1.7), `jupyter-ai-hermes-magics`
+  (v0.5.2), or `jupyter-hermes-proxy` (v0.3.0): all three integrate at the
+  ACP-0.9.0 protocol / `hermes dashboard --skip-build` contract, both of which
+  v0.23.5 left unchanged (hermes still pins `agent-client-protocol==0.9.0` in
+  its `[acp]` extra; `web_dist` path and `--skip-build` flag unchanged).
+- **Dependency matrix note:** v0.23.5 pulls a newer pinned set (anthropic
+  0.87→0.125, aiohttp 3.14.3→3.14.5, openai 2.54, certifi 2026.10.19,
+  truststore 0.10.5, etc.). `requires-python >=3.11,<3.15` still holds for our
+  3.14.7 container; `uv pip install` resolves it at build time, so any 3.14
+  build failure surfaces as a loud build error.
+- **Dashboard `web/` build migration: npm → pnpm workspaces + Node ≥ 26.**
+  v0.23.5's dashboard is a pnpm workspace (`web/package.json` declares
+  `@hermes/shared: workspace:*`, which npm cannot resolve) with hard `engines`
+  (Node ≥ 26, pnpm 12.15.0; `npm` is refused by a repo preinstall guard). The
+  old `npm install && npm run build` step no longer works. Because the base
+  image ships Node 24 (needed by JupyterLab / code-server / dsh / agent-browser),
+  we do **not** bump the image's runtime Node. Instead `web_dist` is built in a
+  new isolated `node:26` Docker stage (`hermes_frontend`), mirroring upstream's
+  own `frontend_build` stage: install pnpm 12.15.0 via `npm i -g` (Node 26 has
+  no corepack), generate icons (`generate_icons.py`, needs Pillow+resvg-py),
+  `node-deps.mjs --workspace web`, then `web.mjs --out hermes_cli/web_dist`.
+  Only the resulting static `web_dist` is copied into the base image, so the
+  runtime Node stays 24 and JupyterLab is untouched.
+- **`uv pip install` override fix (pillow conflict).** v0.23.5 bumps hermes's
+  `pillow` to 13.0.0, but it also depends on `browser-harness==0.1.13` (a new
+  core dep), which hard-pins `pillow==12.3.0`. Upstream neutralizes this with a
+  `[tool.uv] override-dependencies = ["Pillow==13.0.0", ...]` — but `uv pip
+  install <dir>` runs in pip-mode and only reads those overrides from the
+  *current directory's* `pyproject.toml`. Upstream builds from the repo root (or
+  its lockfile) so the override applies; we install from a different CWD, so it
+  was silently dropped and the build failed ("hermes-agent and pillow==13.0.0
+  are incompatible"). Fix: extract hermes's own `[tool.uv] override-dependencies`
+  from the cloned `pyproject.toml` at build time and pass them via the
+  `UV_OVERRIDE` env var for the install. Re-deriving from the clone keeps it
+  correct on any future hermes bump (empty list is a no-op).
+
 ## 0.2.83 (2026-10-20)
 
 ### Fixed
