@@ -1,5 +1,31 @@
 # devenb Changelog
 
+## 0.2.90 (2026-11-28)
+
+### Fixed
+- **`%%hermes` turns that ran but never wrote/executed a cell** (the Jupyter
+  editor MCP was silently dropped, so the agent had no `add_cell` / `run_cell`
+  / `read_notebook_cells` and the turn stalled, often ending on a stuck
+  exec-approval). Root cause is a **v0.23.5 regression**: hermes's HTTP-MCP
+  transport calls `streamable_http_client(..., max_sse_event_size=...)`, but
+  the image ships **mcp 1.30.0**, whose `streamable_http_client` does not
+  accept that kwarg (it's an mcp≥2.0 arg). Every HTTP-MCP connect therefore
+  raised `TypeError`, retried 3× (1+2+4 s > 5 s `connect_timeout`), and was
+  cancelled by `asyncio.wait_for` (`CancelledError`) → the `jupyter` MCP
+  server (fastmcp-slim 3.4.11 on `localhost:3001/mcp`) was dropped.
+  - The mcp version cannot simply be bumped to hermes's `mcp==2.3.0`: the
+    editor MCP **server** (fastmcp-slim 3.4.11) pins `mcp<2.0,>=1.24.0`, so
+    the hermes client (2.3.0) and the server (<2.0) cannot both be satisfied
+    in one shared site-packages.
+  - Fix: a **compatibility patch** (`patch_mcp_transport.py`) that passes
+    `max_sse_event_size` only when the installed SDK's signature supports it
+    (else the SDK's default SSE event cap, ample for cell content). Keeps mcp
+    at 1.30 (server happy) and unblocks the client.
+  - Guarded by a build-time gate (`hermes_mcp_transport_gate.py`): statically
+    verifies the patch is present/AST-valid, and behaviorally — against the
+    *real* installed SDK — confirms the old unconditional call raises while
+    the gated call binds (proving the fix is necessary and sufficient).
+
 ## 0.2.89 (2026-11-28)
 
 ### Changed

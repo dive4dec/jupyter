@@ -901,6 +901,45 @@ RUN uv pip install --system --no-cache \
     && /opt/conda/bin/python -c "import sliveshow; print('sliveshow import ok')" \
     && fix-permissions "${CONDA_DIR}"
 
+# ------------------------------------------------------------------
+# HTTP-MCP client compat patch — fixes %%hermes "turn runs but writes no cell".
+#
+# Root cause (v0.23.5 regression): hermes's HTTP-MCP transport calls
+#   streamable_http_client(url, http_client=..., max_sse_event_size=...)
+# but the image ships **mcp 1.30.0**, whose streamable_http_client does NOT
+# accept max_sse_event_size (an mcp>=2.0 kwarg). The result: TypeError on every
+# HTTP-MCP connect -> 3 retries (1+2+4s) exceed the 5s connect_timeout ->
+# asyncio.wait_for cancels the connect (CancelledError) -> the Jupyter editor
+# MCP server (fastmcp-slim 3.4.11 on localhost:3001/mcp) is dropped -> the
+# jupyter tools (add_cell / run_cell / read_notebook_cells) never register ->
+# the agent has no way to write/execute a cell and the turn stalls.
+#
+# The mcp version CANNOT be bumped to hermes's 2.3.0: the editor MCP *server*
+# (fastmcp-slim 3.4.11) pins `mcp<2.0,>=1.24.0`, so the client (mcp 2.3.0) and
+# the server (mcp <2.0) cannot both be satisfied in one shared site-packages.
+# The fix is a compatibility patch: pass max_sse_event_size only when the
+# installed SDK's signature supports it (else the SDK's default SSE cap, which
+# is fine for cell content). Same blocker class as the pnpm/Node26 frontend
+# build and the pillow/browser-harness override.
+#
+# Placement: AFTER the jupyter-ai==3.2.* install above (the step that pulls
+# mcp 1.30.0 in via fastmcp-slim) and AFTER all later `uv pip install` steps
+# that could otherwise re-resolve mcp — so the gate validates the transport
+# against the FINAL installed mcp SDK. (Running it earlier fails: `No module
+# named 'mcp'` — the package is not on disk yet at the hermes-install stage.)
+# Runs as ${NB_UID} (no chown needed: the patch script edits the already-NB_UID-
+# owned file in place and its backup is created by the same user).
+#
+# Re-verify patch_mcp_transport.py + hermes_mcp_transport_gate.py after any
+# hermes-agent version bump (the patch is assertion-guarded and the gate is a
+# regression net; both fail the build if the call site / SDK drift).
+COPY patch_mcp_transport.py /tmp/hermes-mcp-transport-patch.py
+COPY hermes_mcp_transport_gate.py /tmp/hermes-mcp-transport-gate.py
+RUN SP="${CONDA_DIR}/lib/python3.14/site-packages" && \
+    python3 /tmp/hermes-mcp-transport-patch.py "$SP" && \
+    python3 /tmp/hermes-mcp-transport-gate.py "$SP" && \
+    rm -f /tmp/hermes-mcp-transport-patch.py /tmp/hermes-mcp-transport-gate.py
+
 # ──────────────────────────────────────────────────────────────────────────
 # DeepSeek Harness (dsh) + dsh-openai-shim
 #
