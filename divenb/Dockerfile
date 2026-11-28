@@ -933,9 +933,10 @@ RUN uv pip install --system --no-cache \
 # Re-verify patch_mcp_transport.py + hermes_mcp_transport_gate.py after any
 # hermes-agent version bump (the patch is assertion-guarded and the gate is a
 # regression net; both fail the build if the call site / SDK drift).
-COPY patch_mcp_transport.py /tmp/hermes-mcp-transport-patch.py
-COPY hermes_mcp_transport_gate.py /tmp/hermes-mcp-transport-gate.py
+COPY --chown=${NB_USER}:${NB_GID} patch_mcp_transport.py /tmp/hermes-mcp-transport-patch.py
+COPY --chown=${NB_USER}:${NB_GID} hermes_mcp_transport_gate.py /tmp/hermes-mcp-transport-gate.py
 RUN SP="${CONDA_DIR}/lib/python3.14/site-packages" && \
+    chmod 644 /tmp/hermes-mcp-transport-patch.py /tmp/hermes-mcp-transport-gate.py && \
     python3 /tmp/hermes-mcp-transport-patch.py "$SP" && \
     python3 /tmp/hermes-mcp-transport-gate.py "$SP" && \
     rm -f /tmp/hermes-mcp-transport-patch.py /tmp/hermes-mcp-transport-gate.py
