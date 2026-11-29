@@ -386,16 +386,17 @@ USER ${NB_UID}
 # Ref: discuss.python.org t/information-for-python-users-regarding-emudhra
 #      -emsign-ca-certificate-security-incident/109576
 #
-# NOTE: this RUN does two mamba installs (python+uv, then jupyter core) with a
-# pip-based torch install in between, and there is deliberately NO `mamba clean
-# --all` between them. An intermediate clean evicts micromamba's EXTRACTED
-# package cache (incl. pip), so the second `mamba install` — when its dependency
-# graph reinstalls pip, as ipykernel 7.4.0's does — dies with:
+# NOTE: ipykernel is pinned to 7.3.* (NOT 7.4.*). Bumping to 7.4.0 changes the
+# solved conda graph, which cascades into the NEXT layer's `mamba install`
+# (openjdk/manim/mpl) turning a 0-reinstall clean solve into a ~107-reinstall /
+# 4-downgrade solve that trips a micromamba 2.9.0-0 extracted-cache bug:
 #   "critical libmamba Package cache error: Cannot find a valid extracted
-#    directory cache for 'pip-...'". The final `mamba clean --all` at the end of
-# this same RUN still runs, and it is the one that governs the committed layer
-# size (only the final filesystem of a RUN is committed). Do not re-add an
-# intermediate clean here.
+#    directory cache for 'zipp-...'" (hidden by --quiet in the build log).
+# Every `mamba clean --all` between installs evicts the EXTRACTED package
+# cache, so each solve relies on a clean re-extract; a changed graph breaks
+# that. Keep the mamba spec list byte-identical to the last known-good build
+# when doing routine image bumps; take an ipykernel bump only alongside a
+# dedicated micromamba-cache investigation.
 # -----------------------------------------------------------------------------
 RUN if [ "${PYTHON_VERSION:-}" = "" ]; then PYTHON_SPECIFIER="python"; else PYTHON_SPECIFIER="python=${PYTHON_VERSION}"; fi && \
     mamba install --yes \
@@ -404,6 +405,7 @@ RUN if [ "${PYTHON_VERSION:-}" = "" ]; then PYTHON_SPECIFIER="python"; else PYTH
     && \
     mkdir -p "${CONDA_DIR}/conda-meta" && \
     mamba list python | sed 's/^[[:space:]]*//' | grep '^python ' | tr -s ' ' | cut -d ' ' -f 1,2 >> "${CONDA_DIR}/conda-meta/pinned" && \
+    mamba clean --all -f -y && \
     fix-permissions "${CONDA_DIR}" && \
     fix-permissions "/home/${NB_USER}" && \
     \
@@ -423,7 +425,7 @@ RUN if [ "${PYTHON_VERSION:-}" = "" ]; then PYTHON_SPECIFIER="python"; else PYTH
     'notebook==7.6.*' \
     'jupyterlab==4.6.*' \
     'jupyterhub==5.5.*' \
-    'ipykernel=7.4.*' \
+    'ipykernel=7.3.*' \
     && \
     mamba clean --all -f -y && \
     npm cache clean --force && \
