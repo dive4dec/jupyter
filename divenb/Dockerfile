@@ -385,6 +385,17 @@ USER ${NB_UID}
 #                   no-cache build is required).
 # Ref: discuss.python.org t/information-for-python-users-regarding-emudhra
 #      -emsign-ca-certificate-security-incident/109576
+#
+# NOTE: this RUN does two mamba installs (python+uv, then jupyter core) with a
+# pip-based torch install in between, and there is deliberately NO `mamba clean
+# --all` between them. An intermediate clean evicts micromamba's EXTRACTED
+# package cache (incl. pip), so the second `mamba install` — when its dependency
+# graph reinstalls pip, as ipykernel 7.4.0's does — dies with:
+#   "critical libmamba Package cache error: Cannot find a valid extracted
+#    directory cache for 'pip-...'". The final `mamba clean --all` at the end of
+# this same RUN still runs, and it is the one that governs the committed layer
+# size (only the final filesystem of a RUN is committed). Do not re-add an
+# intermediate clean here.
 # -----------------------------------------------------------------------------
 RUN if [ "${PYTHON_VERSION:-}" = "" ]; then PYTHON_SPECIFIER="python"; else PYTHON_SPECIFIER="python=${PYTHON_VERSION}"; fi && \
     mamba install --yes \
@@ -393,7 +404,6 @@ RUN if [ "${PYTHON_VERSION:-}" = "" ]; then PYTHON_SPECIFIER="python"; else PYTH
     && \
     mkdir -p "${CONDA_DIR}/conda-meta" && \
     mamba list python | sed 's/^[[:space:]]*//' | grep '^python ' | tr -s ' ' | cut -d ' ' -f 1,2 >> "${CONDA_DIR}/conda-meta/pinned" && \
-    mamba clean --all -f -y && \
     fix-permissions "${CONDA_DIR}" && \
     fix-permissions "/home/${NB_USER}" && \
     \
