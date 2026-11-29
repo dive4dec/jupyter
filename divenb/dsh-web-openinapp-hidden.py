@@ -22,9 +22,19 @@ CSS class names (`.OMoRSG_*`), which change on every dsh build; no-op-ing
 apply() is stable across dsh version bumps. No native-spawn code path is
 removed — only the UI entry points that reached it.
 
+0.2.2 SOURCE-SHAPE NOTE: the client plugin bundle is MINIFIED in 0.2.2
+(no tabs/newlines, `new OpenInAppController` with no call parens). The 0.2.0
+tab-indented 3-line anchor no longer matches, so the anchor is the unique
+`function apply(ctx){` + the first statement it runs (the OpenInAppController
+construction), with the constructor written to accept an optional `()` so the
+patch survives either minified or formatted output. Rejected: the anchor is
+still the single most stable hook — the function name `apply` + the very first
+statement are stable across the 0.2.0 -> 0.2.2 jump even though the
+surrounding minification differs.
+
 Applied at BUILD time (after the dsh stage install), baked into the image
 layer like dsh-web-tokenless. DETERMINISTIC and LOUD: if the dsh source shape
-changes, every replacement asserts and the build fails rather than silently
+changes, the replacement asserts and the build fails rather than silently
 shipping an image that still shows a broken icon.
 
 Re-run safety: if the file already carries the [dsh-web-openinapp-hidden]
@@ -36,9 +46,6 @@ import re
 import sys
 from typing import NoReturn
 
-# The open-in-app CLIENT plugin lives next to the other @deepseek-ai/* client
-# packages. Where npm places it depends on install style (staged/project vs
-# global) exactly as in dsh-web-tokenless, so we resolve it layout-agnostic.
 DSH_ROOT = os.environ.get(
     "DSH_ROOT", "/opt/conda/lib/dsh-stage/node_modules/@deepseek-ai/dsh"
 )
@@ -86,30 +93,24 @@ def main() -> None:
         return
 
     # No-op the client plugin's apply(ctx): the single function that mounts the
-    # top-right "open in <app>" split button (conversation.session.header.
-    # utilities slot), the document-preview / deliverables "open path in app"
-    # actions, and the Alt+Opt+O shortcut. All of these spawn NATIVE desktop
-    # apps (no display manager in the headless singleuser image), so the whole
-    # surface is dead here — the working editor is the JupyterLab "VS Code"
-    # launcher tile (code-server). Early-returning apply() removes every UI
-    # entry point while leaving the (unreachable, harmless) native-spawn code
-    # in place. Anchored to the unique `function apply(ctx) {` + the first
-    # statement it runs (the OpenInAppController construction), so it fails
-    # loudly if the shape changes.
+    # top-right "open in <app>" split button, the sidebar "open path" actions,
+    # and the Alt+Opt+O shortcut. All of these spawn NATIVE desktop apps (no
+    # display manager in the headless singleuser image), so the whole surface
+    # is dead here. Early-returning apply() removes every UI entry point while
+    # leaving the (unreachable, harmless) native-spawn code in place.
+    # 0.2.2: source is minified — anchor on the unique `function apply(ctx){`
+    # + first statement (OpenInAppController construction, optional `()`).
     a = re.compile(
-        r"\t\tfunction apply\(ctx\) \{\n"
-        r"\t\t\tconst controller = new OpenInAppController\(\);\n"
-        r"\t\t\tcontroller\.load\(\);\n"
+        r"function apply\(ctx\)\{const controller=new OpenInAppController(?:\(\))?;"
     )
     a_new = (
-        "\t\tfunction apply(ctx) {\n"
-        "\t\t\t/* [dsh-web-openinapp-hidden] divnedb: the open-in-app UI (top-right "
-        "split button + sidebar 'open path in app' + shortcut) is REMOVED. It spawns "
-        "native desktop apps (code/Cursor/Zed/JetBrains) via dsh-host-open-in-app, "
-        "which need a display manager the headless singleuser pod lacks — the working "
-        "editor is the JupyterLab 'VS Code' launcher tile (code-server). No-op the "
-        "mount so the dead icon never renders. */\n"
-        "\t\t\treturn;\n"
+        "function apply(ctx){/* [dsh-web-openinapp-hidden] divnedb: the "
+        "open-in-app UI (top-right split button + sidebar 'open path in app' + "
+        "shortcut) is REMOVED. It spawns native desktop apps (code/Cursor/Zed/"
+        "JetBrains) via dsh-host-open-in-app, which need a display manager the "
+        "headless singleuser pod lacks — the working editor is the JupyterLab "
+        "'VS Code' launcher tile (code-server). No-op the mount so the dead "
+        "icon never renders. */return;const controller=new OpenInAppController;"
     )
     src, n = a.subn(a_new, src, count=1)
     if n != 1:

@@ -998,8 +998,8 @@ COPY --from=dsh-openai-shim --chown=${NB_USER}:${NB_GID} . /tmp/dsh-openai-shim
 #
 # FIX: install dsh as a STAGED project (a private package.json depending on
 # @deepseek-ai/dsh, with `overrides` pinning the ENTIRE @deepseek-ai family to
-# the exact versions the staged files specify — currently 0.2.0-rc.1, the
-# "next" tag — see dsh-stage-package.json) and lock the whole resolved tree in
+# the exact versions the staged files specify — currently 0.2.2-rc.5 — see
+# dsh-stage-package.json) and lock the whole resolved tree in
 # a committed package-lock.json. `npm ci` (lockfile-driven, exact) reproduces
 # that tree bit-for-bit on every build — no caret range can ever float again. The staged
 # (project) layout is also the one dsh's plugin loader + HMR service accept under
