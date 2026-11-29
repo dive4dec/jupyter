@@ -1091,9 +1091,9 @@ RUN DSH_ROOT=/opt/conda/lib/dsh-stage/node_modules/@deepseek-ai/dsh \
 
 # ──────────────────────────────────────────────────────────────────────────
 # dsh web UI subpath support — now NATIVE in dsh (no build patch).
-# dsh 0.2.0-rc.1 ships the web SPA already base-aware: <base href="./"> is
-# hardcoded in dsh-host-frontend-static, and the RPC / api / WS / export
-# routes use document.baseURI + leading-slash stripping (.slice(1)). The
+# dsh ships the web SPA already base-aware: <base href="./"> is hardcoded in
+# dsh-host-frontend-static, and the RPC / api / WS / export routes use
+# document.baseURI + leading-slash stripping (.slice(1)). The
 # divendb image is reached only through the code-server proxy subpath
 # (…/vscode/proxy/3080/); upstream now resolves every client-side URL
 # base-aware, so the former dsh-web-subpath.py build patcher is REMOVED
@@ -1105,8 +1105,8 @@ RUN DSH_ROOT=/opt/conda/lib/dsh-stage/node_modules/@deepseek-ai/dsh \
 RUN DSH_BASE=/opt/conda/lib/dsh-stage/node_modules/@deepseek-ai \
     && grep -q 'base href="\./"' "$DSH_BASE/dsh-host-frontend-static/lib/index.js" \
       || { echo "dsh subpath REGRESSED: <base href=\"./\"> missing from host-frontend-static (origin-absolute SPA? re-add a subpath patcher)"; exit 1; } \
-    && grep -q 'document.baseURI' "$DSH_BASE/dsh-api-gateway/lib/client.js" \
-      || { echo "dsh subpath REGRESSED: document.baseURI missing from api-gateway client (WS base no longer base-aware)"; exit 1; } \
+    && grep -q 'document.baseURI' "$DSH_BASE/dsh-api-gateway/lib/client.browser.js" \
+      || { echo "dsh subpath REGRESSED: document.baseURI missing from api-gateway client.browser (WS base no longer base-aware)"; exit 1; } \
     && echo "dsh subpath gate: OK — web SPA is base-aware (native, no patch)"
 # ──────────────────────────────────────────────────────────────────────────
 
