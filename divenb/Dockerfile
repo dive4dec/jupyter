@@ -291,7 +291,7 @@ USER ${NB_UID}
 ARG PYTHON_VERSION=3.14
 
 # Pin micromamba version here, or leave it empty for the latest version
-ARG MICROMAMBA_VERSION=2.9.0-0
+ARG MICROMAMBA_VERSION=2.10.0-0
 
 # Download and install Micromamba
 COPY --chown="${NB_UID}:${NB_GID}" initial-condarc "${CONDA_DIR}/.condarc"
@@ -386,17 +386,16 @@ USER ${NB_UID}
 # Ref: discuss.python.org t/information-for-python-users-regarding-emudhra
 #      -emsign-ca-certificate-security-incident/109576
 #
-# NOTE: ipykernel is pinned to 7.3.* (NOT 7.4.*). Bumping to 7.4.0 changes the
-# solved conda graph, which cascades into the NEXT layer's `mamba install`
-# (openjdk/manim/mpl) turning a 0-reinstall clean solve into a ~107-reinstall /
-# 4-downgrade solve that trips a micromamba 2.9.0-0 extracted-cache bug:
+# NOTE: this RUN is why MICROMAMBA_VERSION is pinned to 2.10.0-0 (not 2.9.0-0).
+# 2.9.0-0 has an extracted-directory-cache bug in the clean --all -> re-extract
+# path: after `mamba clean --all` evicts the EXTRACTED package cache, the NEXT
+# `mamba install` re-extracts a package (pip 26.2.2 here) and dies with
 #   "critical libmamba Package cache error: Cannot find a valid extracted
-#    directory cache for 'zipp-...'" (hidden by --quiet in the build log).
-# Every `mamba clean --all` between installs evicts the EXTRACTED package
-# cache, so each solve relies on a clean re-extract; a changed graph breaks
-# that. Keep the mamba spec list byte-identical to the last known-good build
-# when doing routine image bumps; take an ipykernel bump only alongside a
-# dedicated micromamba-cache investigation.
+#    directory cache for 'pip-26.2.2'"
+# while having actually installed/imported everything fine (a spurious non-zero
+# exit). Hidden by --quiet, the build log showed only a bare 'exit 1'. 2.10.0-0
+# fixed it (verified: identical solve exits 0). Only bite when a layer's mamba
+# solve is re-run fresh (a cache miss); a warm cache hides it.
 # -----------------------------------------------------------------------------
 RUN if [ "${PYTHON_VERSION:-}" = "" ]; then PYTHON_SPECIFIER="python"; else PYTHON_SPECIFIER="python=${PYTHON_VERSION}"; fi && \
     mamba install --yes \
@@ -425,7 +424,7 @@ RUN if [ "${PYTHON_VERSION:-}" = "" ]; then PYTHON_SPECIFIER="python"; else PYTH
     'notebook==7.6.*' \
     'jupyterlab==4.6.*' \
     'jupyterhub==5.5.*' \
-    'ipykernel=7.3.*' \
+    'ipykernel=7.4.*' \
     && \
     mamba clean --all -f -y && \
     npm cache clean --force && \
