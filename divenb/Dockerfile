@@ -164,7 +164,7 @@ RUN wget -qO- https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor 
 
 # code-server
 RUN wget -q https://code-server.dev/install.sh -O /tmp/install.sh && \
-    sh /tmp/install.sh --version 4.141.0 && \
+    sh /tmp/install.sh --version 4.146.0 && \
     fix-permissions "${HOME}" && \
     fix-permissions /usr/lib/code-server/ && \
     rm -rf ~/.cache/code-server/ && \
@@ -413,7 +413,7 @@ RUN if [ "${PYTHON_VERSION:-}" = "" ]; then PYTHON_SPECIFIER="python"; else PYTH
     'notebook==7.6.*' \
     'jupyterlab==4.6.*' \
     'jupyterhub==5.5.*' \
-    'ipykernel=7.3.*' \
+    'ipykernel=7.4.*' \
     && \
     mamba clean --all -f -y && \
     npm cache clean --force && \
@@ -498,11 +498,11 @@ RUN mamba install --quiet --yes \
     'jupyter-vscode-proxy=0.7.*' \
     'jupytext=1.18.*' \
     'black=25.1.*' \
-    'jupyterlab_code_formatter=3.0.*' \
+    'jupyterlab_code_formatter=3.1.*' \
     'jupyterlab-lsp=5.3.*' \
     'jupyter-resource-usage=1.2.*' \
     'nbgitpuller==1.3.*' \
-    'jupyterlab-git==0.54.*' \
+    'jupyterlab-git==0.55.*' \
     && \
     uv pip install --system --no-cache \
     'python-lsp-server[all]==1.15.*' \
