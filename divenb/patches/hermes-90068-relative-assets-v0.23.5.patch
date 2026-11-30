@@ -1,0 +1,94 @@
+diff --git a/hermes_cli/web_server_dashboard.py b/hermes_cli/web_server_dashboard.py
+index 8c3cac6c..ded83ad3 100644
+--- a/hermes_cli/web_server_dashboard.py
++++ b/hermes_cli/web_server_dashboard.py
+@@ -245,6 +245,18 @@ def mount_spa(application: FastAPI):
+             for attr in ('href="/assets/', 'src="/assets/', 'href="/favicon.ico"', 'href="/fonts/',
+                          'href="/ds-assets/', 'src="/ds-assets/'):
+                 html = html.replace(attr, attr.replace('"/', f'"{prefix}/', 1))
++        # Anchor Vite's relative asset URLs to the external prefix so lazy
++        # chunks and their dependencies do not escape a prefixed proxy
++        # (#90068).
++        asset_prefix = prefix or ""
++        asset_root = f"{asset_prefix}/assets/" if asset_prefix else "/assets/"
++        html = html.replace('href="./assets/', f'href="{asset_root}')
++        html = html.replace('src="./assets/', f'src="{asset_root}')
++        if prefix:
++            html = html.replace('href="./favicon.ico"', f'href="{prefix}/favicon.ico"')
++            html = html.replace('href="./fonts/', f'href="{prefix}/fonts/')
++            html = html.replace('href="./ds-assets/', f'href="{prefix}/ds-assets/')
++            html = html.replace('src="./ds-assets/', f'src="{prefix}/ds-assets/')
+         theme_bootstrap = _render_active_theme_bootstrap_css()
+         if theme_bootstrap:
+             html = html.replace("</head>", f"{theme_bootstrap}</head>", 1)
+diff --git a/web/scripts/assert-relative-build.mjs b/web/scripts/assert-relative-build.mjs
+new file mode 100644
+index 00000000..1c055abf
+--- /dev/null
++++ b/web/scripts/assert-relative-build.mjs
+@@ -0,0 +1,51 @@
++import { readdir, readFile } from "node:fs/promises";
++import { join, relative } from "node:path";
++
++// Keep generated dashboard asset URLs relative so prefixed proxies can serve
++// lazy chunks, styles, and workers (#90068).
++//
++// NOTE: the upstream (#90170) gate regex `/(?:["'`]|url\(\s*["']?)\/assets\//`
++// also matches two harmless occurrences in the v0.23.5 build — an error-message
++// check (`t.includes("/assets/")`) and the `script[src*="/assets/"]` attribute
++// selector — so it reports false positives here. This version requires a real
++// asset filename to follow `/assets/`, which the false positives do not have.
++// Re-verify after any hermes-agent version bump.
++const dist = process.argv[2];
++
++async function filesUnder(directory) {
++  const entries = await readdir(directory, { withFileTypes: true });
++  const files = [];
++  for (const entry of entries) {
++    const path = join(directory, entry.name);
++    if (entry.isDirectory()) files.push(...(await filesUnder(path)));
++    else files.push(path);
++  }
++  return files;
++}
++
++const files = [join(dist, "index.html"), ...(await filesUnder(dist))];
++const generated = files.filter((path) => /\.(html|js|css)$/.test(path));
++const rootAsset = /(?:["'`]|url\(\s*["']?)\/assets\/[A-Za-z0-9._-]+/;
++const violations = [];
++for (const path of generated) {
++  const contents = await readFile(path, "utf8");
++  if (rootAsset.test(contents)) violations.push(relative(dist, path));
++}
++
++if (violations.length > 0) {
++  console.error(
++    `Root-absolute generated asset URLs found in: ${violations.join(", ")}`,
++  );
++  process.exit(1);
++}
++
++const jsFiles = files.filter((path) => path.endsWith(".js"));
++if (jsFiles.length < 2) {
++  console.error("Expected split JavaScript chunks in the dashboard build");
++  process.exit(1);
++}
++
++console.log(
++  `Relative dashboard build verified: ${generated.length} generated files, ` +
++    `${jsFiles.length} JavaScript chunks`,
++);
+diff --git a/web/vite.config.ts b/web/vite.config.ts
+index 10bccea2..4341f970 100644
+--- a/web/vite.config.ts
++++ b/web/vite.config.ts
+@@ -82,6 +82,9 @@ function hermesDevToken(): Plugin {
+ }
+ 
+ export default defineConfig({
++  // Emit relative asset URLs so prefixed reverse proxies can serve every
++  // dashboard chunk through the external path (#90068).
++  base: "./",
+   css: {
+     // Tailwind runs through its Vite plugin. Keep unrelated ancestor PostCSS
+     // configs (including BOM-marked JSON) out of this build.

@@ -156,3 +156,11 @@ cython_debug/
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
+
+# apko/apk repo-inspection debris (from `apko index`/repo extraction in the cwd;
+# NOT part of the conda-based image build — the Dockerfile references none of these).
+/SIGN.RSA.*
+/APKINDEX
+/APKINDEX.*
+/DESCRIPTION
+

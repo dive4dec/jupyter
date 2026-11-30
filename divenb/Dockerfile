@@ -63,17 +63,41 @@ RUN apt-get update -qq && \
     python3 -m pip install --quiet --break-system-packages \
         'Pillow==13.0.0' 'resvg-py==0.5.0' && \
     rm -rf /var/lib/apt/lists/*
+# #90068: upstream PR #90170 (not yet in any release tag as of v0.23.5) fixes
+# dashboard assets behind a prefixed reverse proxy: base:'./' so rolldown emits
+# relative asset URLs, mount_spa anchors them to X-Forwarded-Prefix, plus a
+# build-output gate. Ported as a committed patch so it stays reviewable and
+# re-applies on a bump (git apply --check fails the build if the tag moves on).
+COPY patches/hermes-90068-relative-assets-v0.23.5.patch /tmp/hermes-90068.patch
 RUN git clone --depth 1 --branch v0.23.5 https://github.com/NousResearch/hermes-agent.git /src/hermes-agent && \
+    git -C /src/hermes-agent apply --check /tmp/hermes-90068.patch && \
+    git -C /src/hermes-agent apply /tmp/hermes-90068.patch && \
     cd /src/hermes-agent && \
     npm install -g pnpm@12.15.0 && \
     # 1) prepared icons (web.mjs hard-requires --icons; written in-place to web/public/)
     python3 scripts/generate_icons.py --source /src/hermes-agent --out /src/hermes-agent && \
     test -f /src/hermes-agent/web/public/favicon.ico && \
-    # 2) web workspace node deps (web's only workspace dep is @hermes/shared)
-    node scripts/build/node-deps.mjs --source /src/hermes-agent --workspace web && \
+    # 2) node deps for BOTH workspaces. web is the dashboard (its only workspace
+    #    dep is @hermes/shared); ui-tui is the in-browser Chat PTY TUI (Ink/React,
+    #    esbuild-bundled). The Chat tab's PTY runs `hermes --tui`, whose launcher
+    #    (_make_tui_argv) only works if a prebuilt bundle is shipped — the pip/wheel
+    #    install carries no ui-tui/ source workspace, so without this the TUI hard-
+    #    exits 1 ("TUI workspace missing") and the Chat terminal shows "missing
+    #    node.js" even though node is present.
+    node scripts/build/node-deps.mjs --source /src/hermes-agent --workspace web --workspace ui-tui && \
     # 3) build the dashboard -> canonical hermes_cli/web_dist (a supported in-source dev-dest)
     node scripts/build/web.mjs --source /src/hermes-agent --out /src/hermes-agent/hermes_cli/web_dist --icons /src/hermes-agent && \
-    test -f /src/hermes-agent/hermes_cli/web_dist/index.html
+    test -f /src/hermes-agent/hermes_cli/web_dist/index.html && \
+    # 3b) build the Chat TUI -> /opt/products_tui (single-file ESM bundle at
+    #     dist/entry.js + dist/scripts/ Python helpers). --out MUST be outside the
+    #     source tree (productOutput rejects in-source dests that aren't supported
+    #     generated homes); /opt/products_tui mirrors upstream's /opt/products/tui.
+    node scripts/build/tui.mjs --source /src/hermes-agent --out /opt/products_tui && \
+    test -f /opt/products_tui/dist/entry.js && \
+    test -f /opt/products_tui/dist/scripts/gateway_bootstrap.py && \
+    # 4) #90068 build-output gate: fail the build if any generated asset file
+    #    contains a root-absolute /assets/ URL (would 404 behind a prefix)
+    node web/scripts/assert-relative-build.mjs /src/hermes-agent/hermes_cli/web_dist
 
 FROM foundation AS base
 
@@ -627,7 +651,13 @@ USER root
 # where both JupyterLab and code-server can find it.
 
 # Clone hermes-agent, build dashboard web_dist, and pip install into conda
+COPY patches/hermes-90068-relative-assets-v0.23.5.patch /tmp/hermes-90068.patch
 RUN git clone --depth 1 --branch v0.23.5 https://github.com/NousResearch/hermes-agent.git /tmp/hermes-agent && \
+    # #90068: same port as the hermes_frontend stage — the installed
+    # hermes_cli/web_server_dashboard.py must anchor Vite's relative asset URLs
+    # to X-Forwarded-Prefix (or the SPA 404s its chunks behind a prefix).
+    git -C /tmp/hermes-agent apply --check /tmp/hermes-90068.patch && \
+    git -C /tmp/hermes-agent apply /tmp/hermes-90068.patch && \
     # hermes requires setuptools>=77 for SPDX license expression
     uv pip install --system --no-cache 'setuptools>=77' && \
     # Fix the ACP cancel (stop button) None-crash. NOTE: as of v0.23.5 the
@@ -677,6 +707,27 @@ COPY --from=hermes_frontend /src/hermes-agent/hermes_cli/web_dist /opt/conda/lib
 # fix-permissions above, so it would otherwise be root-owned). The dashboard
 # serves it read-only via --skip-build, but match the surrounding ownership.
 RUN chown -R "${NB_UID}:${NB_GID}" /opt/conda/lib/python3.14/site-packages/hermes_cli/web_dist
+
+# Chat PTY TUI bundle (built in the hermes_frontend node:26 stage via
+# scripts/build/tui.mjs). Like web_dist, pip install does NOT ship it and the
+# wheel has no ui-tui/ source workspace, so the Chat tab's `hermes --tui` PTY
+# would otherwise hard-exit 1. Copy the self-contained product (single-file
+# ESM bundle at dist/entry.js + dist/scripts/ Python helpers + a
+# type:module package.json) to a stable path and point the launcher at it via
+# HERMES_TUI_DIR — this makes _make_tui_argv take the prebuilt-bundle fast path
+# (`node --expose-gc <dir>/dist/entry.js`) and skip source-dep preparation
+# entirely (the nix/packaged-release path it was designed for).
+COPY --from=hermes_frontend /opt/products_tui /opt/hermes-tui
+RUN chown -R "${NB_UID}:${NB_GID}" /opt/hermes-tui
+ENV HERMES_TUI_DIR=/opt/hermes-tui
+# Pin the TUI's node binary to the conda node. Without this, _make_tui_argv's
+# _tui_node_bin() falls through to ensure("node"), which takes the shared PM
+# install lock (/home/jovyan/.hermes/tools/.install.lock) — held by the running
+# gateway — so a Chat PTY spawn racing any PM op stalls indefinitely. The
+# HERMES_NODE override (checked before ensure) makes the launcher use the node
+# already in the image and never touch the lock. Re-verify the path after a
+# base-image or conda-node bump.
+ENV HERMES_NODE=/opt/conda/bin/node
 
 # Python 3.14 daemon_pool fix: as of v0.22.2 (and unchanged in v0.23.5 —
 # tools/daemon_pool.py is byte-identical between the two) upstream ALREADY
